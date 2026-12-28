@@ -2043,8 +2043,8 @@ def test_public_docs_explain_implicit_run_and_sandbox_reuse():
     assert "Ordinary runs reuse the newest compatible sandbox" in readme_prose
     assert "resume a live sandbox created before" in readme_prose
     for phrase in (
-        "sandbox remains running after a command finishes",
-        "`--autostop` to stop it",
+        "sandbox stops after the last command or session exits",
+        "`--keepalive` to leave it running",
         "They do not implicitly refresh preparation",
         "Use `--refresh`",
     ):

@@ -896,8 +896,8 @@ To set defaults for every project, edit the
 path below the configuration directory.
 .SS Precedence
 Command-line options override per-project configuration, which overrides global
-configuration. By default, the sandbox remains running and preparation is not
-refreshed. A command-line
+configuration. By default, the sandbox stops after the last command or session
+exits. Preparation is not refreshed by default. A command-line
 .B \--no\-refresh
 overrides either configuration file; project
 .B no-refresh

@@ -208,7 +208,7 @@ class TestUsage:
         )
         assert r.stdout.endswith(
             "Lifecycle: CLI > project config > global config > default "
-            "keepalive; global file is libresbx/config under absolute "
+            "autostop; global file is libresbx/config under absolute "
             "$XDG_CONFIG_HOME, otherwise $HOME/.config.\n"
         )
         assert len(r.stdout.splitlines()) <= 53
@@ -612,7 +612,7 @@ class TestUsage:
                 print("command output")
             return subprocess.CompletedProcess(argv, 0, "", "")
 
-        arguments = (["-v"] if verbose else []) + ["true"]
+        arguments = (["-v"] if verbose else []) + ["--keepalive", "true"]
         result = main(
             arguments,
             environment={"HOME": str(home)},
@@ -883,7 +883,7 @@ class TestUsage:
             return subprocess.CompletedProcess(argv, 0, "", "")
 
         result = main(
-            ["true"],
+            ["--keepalive", "true"],
             environment={"HOME": str(home)},
             microsandbox_dependencies=_microsandbox_dependencies(run),
         )
@@ -1124,7 +1124,8 @@ class TestUsage:
         )
 
         assert result == 0
-        workload = calls[-1]
+        assert calls[-1][1] == "stop"
+        workload = calls[-2]
         assert "ORDER=cli" in workload
         assert "TEMPLATE_ONLY=yes" in workload
         assert "ORDER=template" not in workload
@@ -2378,7 +2379,7 @@ class TestUsage:
                 return None
 
         monkeypatch.setattr(cli, "MicrosandboxSession", FakeSession)
-        options, _command = parse_args(["/bin/true"])
+        options, _command = parse_args(["--keepalive", "/bin/true"])
 
         result = cli._run_microsandbox(
             str(project),

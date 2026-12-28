@@ -169,7 +169,8 @@ Same-generation damage is not repaired; use `--new`/removal. Earlier
 development sandboxes with uncertain detachable sessions are not migrated;
 refresh or recreate them.
 
-A sandbox remains running after a command finishes; use `--autostop` to stop it.
+The sandbox stops after the last command or session exits.
+Use `--keepalive` to leave it running.
 
 ```bash
 sbx exec -it 7486 -- bash

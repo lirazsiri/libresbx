@@ -101,6 +101,10 @@ def test_exec_autostop_uses_the_selected_sandbox_project_config(tmp_path):
     assert hooks.exec_autostop(None, labels) is False
     Path(store.path).unlink()
     assert hooks.exec_autostop(None, labels) is True
+    Path(store.global_path).write_text("keepalive\n")
+    assert hooks.exec_autostop(None, labels) is False
+    Path(store.global_path).unlink()
+    assert hooks.exec_autostop(None, labels) is True
     assert hooks.exec_autostop(None, {}) is False
 
 
@@ -4047,7 +4051,7 @@ def test_forced_multi_target_failure_leaves_affected_clients_to_cleanup(
         threading.Thread(
             target=lambda name=name: client_results[name].append(
                 main(
-                    ["exec", name, "--", "true"],
+                    ["exec", "--keepalive", name, "--", "true"],
                     environment={"HOME": str(home)},
                     microsandbox_dependencies=_microsandbox_dependencies(run),
                 )
@@ -5092,7 +5096,7 @@ def test_managed_run_has_no_rotation_sync_suppression_and_obeys_exit_precedence(
     monkeypatch.chdir(tmp_path)
 
     result = main(
-        (["--verbose"] if verbose else []) + ["true"],
+        (["--verbose"] if verbose else []) + ["--keepalive", "true"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     )
@@ -5162,7 +5166,7 @@ def test_managed_run_pending_removal_syncs_before_closing_session(
     monkeypatch.chdir(tmp_path)
 
     assert main(
-        ["true"],
+        ["--keepalive", "true"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 23
@@ -5178,8 +5182,8 @@ def test_managed_run_pending_removal_syncs_before_closing_session(
     ]
 
 
-@pytest.mark.parametrize("configured_at", ["global", "project", "cli"])
-def test_managed_run_autostops_only_when_enabled(
+@pytest.mark.parametrize("configured_at", ["default", "global", "project", "cli"])
+def test_managed_run_autostops_by_default_and_when_enabled(
     tmp_path, monkeypatch, capsys, configured_at
 ):
     home = tmp_path / "home"
@@ -5219,7 +5223,7 @@ def test_managed_run_autostops_only_when_enabled(
     monkeypatch.chdir(tmp_path)
     store = ConfigStore(str(tmp_path), home=str(home))
     path = store.global_path if configured_at == "global" else store.path
-    if configured_at != "cli":
+    if configured_at in {"global", "project"}:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text("autostop\n")
     argv = ["--autostop", "true"] if configured_at == "cli" else ["true"]
@@ -5301,7 +5305,7 @@ def test_brand_new_run_syncs_before_exclusive_autostop_finalization(
     assert ("# Microsandbox ID: box" in capsys.readouterr().err) is peer_busy
 
 
-def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
+def test_managed_run_keeps_running_with_keepalive(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     _executable(home / ".local" / "bin" / "msb")
@@ -5325,7 +5329,7 @@ def test_managed_run_keeps_running_by_default(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
 
     assert main(
-        ["true"],
+        ["--keepalive", "true"],
         environment={"HOME": str(home)},
         microsandbox_dependencies=_microsandbox_dependencies(subprocess.run),
     ) == 0
@@ -5516,6 +5520,8 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
     def run(argv, **_kwargs):
         nonlocal current_status, provider_stop_calls
         operation = argv[1]
+        if operation == "list":
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
         if operation == "inspect":
             events.append("inspect")
             return subprocess.CompletedProcess(
@@ -5599,7 +5605,7 @@ def test_managed_existing_run_rearms_recovery_after_pre_session_autostop(
     )
     monkeypatch.chdir(tmp_path)
 
-    argv = ["--autostop", "true"] if managed_autostop else ["true"]
+    argv = ["true"] if managed_autostop else ["--keepalive", "true"]
     outcome = main(
         argv,
         environment={"HOME": str(home)},
@@ -6998,7 +7004,8 @@ def test_prefix_directory_drives_kvm_template_projection_identity_and_session(
     assert create[create.index("--copy-file") + 1] == (
         f"{project / 'asset'}:/opt/workspace-asset"
     )
-    execute = calls[-1]
+    assert calls[-1][1] == "stop"
+    execute = calls[-2]
     assert execute[0] == str(binary)
     assert sandbox_name in execute
     assert execute[execute.index("--workdir") + 1] == "/sandboxed/project"
@@ -7100,7 +7107,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     )
 
     assert main(
-        ["/usr/bin/true"],
+        ["--keepalive", "/usr/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
         session_application=session_application,
@@ -7108,7 +7115,7 @@ def test_warm_managed_run_calls_only_version_exact_status_and_workload(
     calls.clear()
 
     assert main(
-        ["/usr/bin/true"],
+        ["--keepalive", "/usr/bin/true"],
         environment=environment,
         microsandbox_dependencies=dependencies,
         session_application=session_application,

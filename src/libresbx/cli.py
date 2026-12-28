@@ -213,7 +213,7 @@ Invocation-only options:
 Examples:
   sbx codex                       Run Codex in the current directory
   sbx -t codex /bin/bash          Run a shell in the Codex template
-Lifecycle: CLI > project config > global config > default keepalive; global file is libresbx/config under absolute $XDG_CONFIG_HOME, otherwise $HOME/.config.
+Lifecycle: CLI > project config > global config > default autostop; global file is libresbx/config under absolute $XDG_CONFIG_HOME, otherwise $HOME/.config.
 """
 
 
@@ -495,11 +495,11 @@ def _microsandbox_network(
 
 
 def _microsandbox_autostop(
-    options: ParsedOptions, document: ConfigDocument
+    options: ParsedOptions | None, document: ConfigDocument
 ) -> bool:
-    if options.autostop is not None:
+    if options is not None and options.autostop is not None:
         return options.autostop
-    return document.autostop if document.autostop is not None else False
+    return document.autostop is not False
 
 
 def _configured_refresh(
@@ -2022,7 +2022,7 @@ def _provider_lifecycle_hooks(
                 f"Could not read sandbox lifecycle configuration: {error}",
                 stream=OutputStream.STDERR,
             ) from error
-        return document.autostop is True
+        return _microsandbox_autostop(None, document)
 
     def lock_operation(callback, sandbox_name: str):
         try:
