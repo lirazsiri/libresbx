@@ -57,7 +57,7 @@ def test_test_workflow_uses_the_scanned_wheels_and_builds_offline():
     assert "pip check" in source
 
 
-def test_only_the_upload_job_receives_a_publishing_token():
+def test_only_the_upload_jobs_receive_publishing_tokens():
     source = (WORKFLOW.parent / "publish.yml").read_text()
     build, publish = source.split("\n  publish:\n")
     assert "id-token:" not in build
@@ -75,6 +75,25 @@ def test_only_the_upload_job_receives_a_publishing_token():
     assert "actions/download-artifact@" in publish
     assert "pypa/gh-action-pypi-publish@" in publish
     assert "actions/checkout@" not in publish and "run:" not in publish
+
+
+def test_windows_wheel_publication_does_not_wait_for_other_platforms():
+    source = (WORKFLOW.parent / "publish.yml").read_text()
+    build, publish = source.split("\n  publish:\n")
+    assert "python-${{ runner.os }}-${{ runner.arch }}" in build
+    assert "pattern: ${{ env.ARTIFACTS }}" in publish
+    assert "ARTIFACTS: python-Linux-*" in publish
+    for system, runner, artifact in (
+        ("windows", "windows-2025", "Windows-X64"),
+        ("macos", "macos-15", "macOS-ARM64"),
+    ):
+        builder = build.split(f"  build-{system}:\n")[1].split("\n\n")[0]
+        assert f"runs-on: {runner}" in builder and "steps: *build-wheel" in builder
+        assert "needs:" not in builder
+        uploader = publish.split(f"  publish-{system}:\n")[1].split("\n\n")[0]
+        assert f"needs: build-{system}\n" in uploader
+        assert f"ARTIFACTS: python-{artifact}\n" in uploader
+        assert "environment: pypi" in uploader and "steps: *upload" in uploader
 
 
 def test_feed_checks_validate_hashes_and_include_platform_pins(tmp_path):

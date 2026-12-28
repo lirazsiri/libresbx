@@ -15,15 +15,15 @@ permissions: {}
 jobs:
   build:
     runs-on: ${{ matrix.runner }}
-    permissions:
+    permissions: &read-source
       contents: read
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
-    defaults:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    defaults: &use-bash
       run:
         shell: bash
-    steps:
+    steps: &build-wheel
       - name: Verify published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,20 +46,54 @@ jobs:
           bash distribution/wheel.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-${{ matrix.runner }}
+          name: python-${{ runner.os }}-${{ runner.arch }}
           path: dist/
           if-no-files-found: error
 
+  build-windows:
+    runs-on: windows-2025
+    permissions: *read-source
+    defaults: *use-bash
+    steps: *build-wheel
+
+  build-macos:
+    runs-on: macos-15
+    permissions: *read-source
+    defaults: *use-bash
+    steps: *build-wheel
+
+  # Publish each platform as soon as its own build and smoke tests pass.
+  # Only the Linux x64 build produces the source distribution.
   publish:
     needs: build
     runs-on: ubuntu-24.04
     environment: pypi
-    permissions:
+    env:
+      ARTIFACTS: python-Linux-*
+    permissions: &publish-token
       id-token: write
-    steps:
+    steps: &upload
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: python-*
+          pattern: ${{ env.ARTIFACTS }}
           merge-multiple: true
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  publish-windows:
+    needs: build-windows
+    runs-on: ubuntu-24.04
+    environment: pypi
+    env:
+      ARTIFACTS: python-Windows-X64
+    permissions: *publish-token
+    steps: *upload
+
+  publish-macos:
+    needs: build-macos
+    runs-on: ubuntu-24.04
+    environment: pypi
+    env:
+      ARTIFACTS: python-macOS-ARM64
+    permissions: *publish-token
+    steps: *upload
