@@ -1928,7 +1928,8 @@ def test_readme_uses_plain_user_paths_and_separates_configuration_from_templates
     manual = " ".join((root / "sbx.1").read_text().split())
 
     assert re.search(r"\bSBX\b", readme) is None
-    assert "Global defaults live in `libresbx/config`" in readme
+    assert "Global defaults live in `$HOME/.config/libresbx/config`" in readme
+    assert r"`$HOME\.config\libresbx\config` in PowerShell" in readme
     assert "uses `$XDG_CONFIG_HOME` when it is an absolute path" in readme
     assert "otherwise uses `$HOME/.config`" in " ".join(readme.split())
     assert (
