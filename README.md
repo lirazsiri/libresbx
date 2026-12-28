@@ -3,8 +3,8 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/lirazsiri/libresbx/badge)](https://scorecard.dev/viewer/?uri=github.com/lirazsiri/libresbx)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18518/badge)](https://www.bestpractices.dev/projects/18518)
 [![Snyk advisories](https://github.com/lirazsiri/libresbx/actions/workflows/snyk.yml/badge.svg?branch=main)](https://security.snyk.io/package/pip/libresbx)
-[![PyPI provenance](https://github.com/lirazsiri/libresbx/actions/workflows/provenance.yml/badge.svg?branch=main)](https://pypi.org/project/libresbx/1.2.1/#libresbx-1.2.1.tar.gz)
-[![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/d53cfeaf8fbe9c9702a28b7646781bcc8234274d0501d96fb9e23967abbd48cc/detection "libresbx-1.2.1.tar.gz")
+[![PyPI provenance](https://github.com/lirazsiri/libresbx/actions/workflows/provenance.yml/badge.svg?branch=main)](https://pypi.org/project/libresbx/1.2.2/#libresbx-1.2.2.tar.gz)
+[![ClamAV](https://github.com/lirazsiri/libresbx/actions/workflows/clamav.yml/badge.svg?branch=main)](https://www.virustotal.com/gui/file/496db7a9688577f848582fb3ec9f2a87fb92a90e7e30c98b1f2ce0eb890237b7/detection "libresbx-1.2.2.tar.gz")
 
 LibreSBX runs coding agents and ordinary commands in a persistent microsandbox
 with its own Linux kernel. Agents work on a private copy of your Git project.
