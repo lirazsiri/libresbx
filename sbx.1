@@ -88,11 +88,13 @@ and
 are built-in template names, not additional top-level commands.
 .SS OpenCode models
 .B sbx opencode
-runs OpenCode 2 with the model from the host OpenCode configuration.
+runs OpenCode 2 with the configured model or discovers a host Ollama model.
+Otherwise, OpenCode chooses a built-in free model without an API key.
 Use
-.B sbx opencode run -m openrouter/openrouter/free 'Explain this project'
-for a non-interactive request, or select a configured local model with
-.BR "sbx opencode -m ollama/MODEL" .
+.B sbx opencode run 'Explain this project'
+for a non-interactive request. Use
+.B sbx opencode run -m MODEL 'Explain this project'
+to select a model for that request.
 Local OpenAI-compatible loopback endpoints are made reachable through the
 host gateway; only endpoint and model names are copied into the guest.
 .PP
