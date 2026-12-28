@@ -30,7 +30,7 @@ The fix returns on a separate branch, leaving the original checkout untouched.
 curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
-**[Windows x64](docs/installation.md#windows-x64)** (PowerShell)
+**[Windows](docs/installation.md#windows-x64)** (PowerShell)
 
 ```powershell
 irm https://liraz.org/libresbx.ps1 | iex
