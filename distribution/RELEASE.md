@@ -1,13 +1,9 @@
-# LibreSBX 1.2.0
+# LibreSBX 1.2.1
 
-LibreSBX now runs on Windows x64. Install it from a regular PowerShell window. The installer sets up uv, Python and Microsandbox for your account and finds Git even when it is outside PATH. If Git is missing, the installer adds a private copy.
+Install LibreSBX on Windows from regular PowerShell. The installer and `sbx update` now fetch the tested Windows wheel from the GitHub release and check its SHA-256 digest. Windows, Linux and macOS publish to PyPI independently.
 
-If Windows Hypervisor Platform is off, the installer requests administrator approval to enable it. Restart when prompted, then run `sbx doctor` and start a sandbox in regular PowerShell.
+Run `sbx --version` to check the installed LibreSBX version. OpenCode can start without an API key when you have no configured model or local Ollama models.
 
-Windows supports isolated Git workspaces, detachable terminals, clipboard transfers, port forwarding and synchronization hooks. Run `sbx . /bin/bash` to open a shell in the current project's sandbox.
+New agent sandboxes default to at most 2 GiB. Windows also accounts for memory already reserved by running VMs. Existing sandboxes keep their size. LibreSBX refreshes host Git refs after image preparation so the first guest checkout includes recent commits.
 
-OpenCode can now select a free model without an API key when no model is configured and no local Ollama model is available.
-
-This release also preserves the template command when reconnecting to a sandbox and supports the new npm 12 response format when caching Linux agent binaries.
-
-[Changes since 1.1.2](https://github.com/lirazsiri/libresbx/compare/v1.1.2...v1.2.0) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.2.0/docs/installation.md)
+[Changes since 1.2.0](https://github.com/lirazsiri/libresbx/compare/v1.2.0...v1.2.1) · [Installation and verification](https://github.com/lirazsiri/libresbx/blob/v1.2.1/docs/installation.md)
