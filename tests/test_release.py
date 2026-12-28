@@ -95,9 +95,30 @@ def test_release_requires_the_expected_platforms(version, windows, monkeypatch):
     ))
     with pytest.raises(SystemExit, match="trusted publisher"):
         channels.sdist(version)
+    files.pop(0)
+    assert channels.sdist(version) is None
+    files.append(files[-1])
+    with pytest.raises(SystemExit, match="Unexpected PyPI release files"):
+        channels.sdist(version)
+    files.pop()
     files[-1]["filename"] = "unexpected.whl"
     with pytest.raises(SystemExit, match="Unexpected PyPI release files"):
         channels.sdist(version)
+
+
+def test_refresh_retries_partial_platform_uploads(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "distribution"))
+    import maintain
+
+    uploads = iter([None, "a" * 64])
+    waits = []
+    monkeypatch.setattr(maintain, "sdist", lambda version: next(uploads))
+    monkeypatch.setattr(maintain, "archives", lambda *args: {})
+    monkeypatch.setattr(maintain, "tap_repo", Path.cwd)
+    monkeypatch.setattr(maintain, "update", lambda *args: None)
+    monkeypatch.setattr(maintain.time, "sleep", waits.append)
+    maintain.refresh("1.2.1", {})
+    assert waits == [10]
 
 
 def test_render_channels_and_prepare_next_version(tmp_path, monkeypatch):

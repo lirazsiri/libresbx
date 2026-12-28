@@ -112,11 +112,12 @@ def refresh(version, release):
     for _ in range(90):
         try:
             sha = sdist(version)
-            break
+            if sha is not None:
+                break
         except HTTPError as err:
             if err.code != 404:
                 raise
-            time.sleep(10)
+        time.sleep(10)
     else:
         raise SystemExit("PyPI publication is still missing. Check publish.yml before retrying.")
     update(Path.cwd(), REPO, f"Refresh distribution links and Arch checksums for {version}",

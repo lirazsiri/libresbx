@@ -19,6 +19,7 @@ def fetch(url):
 
 
 def sdist(version):
+    """Return the attested source digest, or None while platforms are uploading."""
     data = fetch(f"https://pypi.org/pypi/libresbx/{version}/json")
     name = f"libresbx-{version}.tar.gz"
     platforms = {"manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_14_0_arm64"}
@@ -26,9 +27,12 @@ def sdist(version):
         platforms.add("win_amd64")
     expected = {f"libresbx-{version}-py3-none-{platform}.whl" for platform in platforms}
     expected.add(name)
-    require(data["info"]["version"] == version and len(data["urls"]) == len(expected)
-            and {f["filename"] for f in data["urls"]} == expected,
+    uploaded = {f["filename"] for f in data["urls"]}
+    require(data["info"]["version"] == version and len(data["urls"]) == len(uploaded)
+            and uploaded <= expected,
             "Unexpected PyPI release files")
+    if uploaded != expected:
+        return None
     [source] = [f for f in data["urls"] if f["packagetype"] == "sdist"]
     require(source["filename"] == name, "Unexpected PyPI source archive")
     sha = digest(source["digests"]["sha256"])
