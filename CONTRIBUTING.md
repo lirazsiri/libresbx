@@ -193,9 +193,13 @@ verification on a clean macOS installation.
 
 The [release workflow](.github/workflows/publish.yml) builds the source
 archive and tests native wheels on Linux x86-64, Linux ARM64, Apple
-silicon and Windows x64. Keep the wheel hashes in `distribution/build.txt` and
-`distribution/runtime.txt` up to date when changing those dependencies.
+silicon and Windows x64. Windows and macOS each publish as soon as their
+own checks pass. The Linux job publishes both Linux wheels and the source
+archive. Retry only the failed job if a runner is unavailable.
+
+Keep the wheel hashes in `distribution/build.txt` and `distribution/runtime.txt`
+up to date when changing those dependencies.
 
 Before publishing, check that the PyPI trusted publisher for `libresbx` matches
 the repository `lirazsiri/libresbx`, workflow `publish.yml` and GitHub
-environment `pypi`. Only the upload job may request a publishing token.
+environment `pypi`. Only the upload jobs may request a publishing token.
