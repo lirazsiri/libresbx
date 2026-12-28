@@ -65,6 +65,29 @@ def test_collect_checks_platforms_and_compares_launchers_across_runners(tmp_path
         release["collect"](tmp_path, tmp_path / "bad", "1.2.3")
 
 
+@pytest.mark.parametrize("version,windows", [("1.1.2", False), ("1.2.0", True)])
+def test_release_requires_the_expected_platforms(version, windows, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "distribution"))
+    import channels
+
+    name = f"libresbx-{version}.tar.gz"
+    digest = "a" * 64
+    files = [{"filename": name, "packagetype": "sdist", "digests": {"sha256": digest}}]
+    for tag in ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_14_0_arm64"):
+        files.append({"filename": f"libresbx-{version}-py3-none-{tag}.whl", "packagetype": "bdist_wheel"})
+    if windows:
+        files.append({"filename": f"libresbx-{version}-py3-none-win_amd64.whl", "packagetype": "bdist_wheel"})
+    monkeypatch.setattr(channels, "fetch", lambda url: (
+        {"info": {"version": version}, "urls": files} if url.endswith("/json")
+        else {"attestation_bundles": []}
+    ))
+    with pytest.raises(SystemExit, match="trusted publisher"):
+        channels.sdist(version)
+    files[-1]["filename"] = "unexpected.whl"
+    with pytest.raises(SystemExit, match="Unexpected PyPI release files"):
+        channels.sdist(version)
+
+
 def test_render_channels_and_prepare_next_version(tmp_path, monkeypatch):
     import shutil
     root = Path(__file__).parents[1]

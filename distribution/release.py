@@ -137,9 +137,10 @@ def publish(version, sha, download=download_packages):
             print(f"Fetching native packages from run {build}", flush=True)
             source = download(build, source)
             collect(source, dest, version)
-            (dest / "install.sh").write_bytes(subprocess.check_output(["git", "show", sha + ":install.sh"]))
+            for installer in ("install.sh", "install.ps1"):
+                (dest / installer).write_bytes(subprocess.check_output(["git", "show", f"{sha}:{installer}"]))
             sums = checksums(dest)
-            (dest / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()))
+            (dest / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), newline="\n")
             notes = run("git", "show", sha + ":distribution/RELEASE.md")
             require(notes.startswith(f"# LibreSBX {version}\n"), "Wrong release notes")
             if not existing:

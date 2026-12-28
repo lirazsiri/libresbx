@@ -20,10 +20,16 @@ def fetch(url):
 
 def sdist(version):
     data = fetch(f"https://pypi.org/pypi/libresbx/{version}/json")
-    require(data["info"]["version"] == version and len(data["urls"]) == 4,
-            "Expected three wheels and one source archive")
-    [source] = [f for f in data["urls"] if f["packagetype"] == "sdist"]
     name = f"libresbx-{version}.tar.gz"
+    platforms = {"manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_14_0_arm64"}
+    if version_tuple(version) >= (1, 2, 0):
+        platforms.add("win_amd64")
+    expected = {f"libresbx-{version}-py3-none-{platform}.whl" for platform in platforms}
+    expected.add(name)
+    require(data["info"]["version"] == version and len(data["urls"]) == len(expected)
+            and {f["filename"] for f in data["urls"]} == expected,
+            "Unexpected PyPI release files")
+    [source] = [f for f in data["urls"] if f["packagetype"] == "sdist"]
     require(source["filename"] == name, "Unexpected PyPI source archive")
     sha = digest(source["digests"]["sha256"])
     proof = fetch(f"https://pypi.org/integrity/libresbx/{version}/{name}/provenance")

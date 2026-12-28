@@ -18,8 +18,12 @@ cd "$tmp"
 commit=$(gh api "repos/$repo/commits/v$version" --jq .sha)
 base="https://pypi.org/integrity/libresbx/$version"
 jq -e --arg ver "$version" '
-  (.info.name == "libresbx") and (.urls | length == 4) and
-  ([.urls[] | select(.filename == ("libresbx-" + $ver + ".tar.gz"))] | length == 1) and
+  (["manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_14_0_arm64"] +
+    (if ($ver | split(".") | map(tonumber)) >= [1,2,0] then ["win_amd64"] else [] end)) as $platforms |
+  ("libresbx-" + $ver) as $base |
+  (.info.name == "libresbx") and
+  ([.urls[].filename] | sort) ==
+    (([$base + ".tar.gz"] + ($platforms | map($base + "-py3-none-" + . + ".whl"))) | sort) and
   all(.urls[]; (.filename | test("^libresbx-[a-zA-Z0-9._-]+$")) and
     (.url | startswith("https://files.pythonhosted.org/")) and
     (.digests.sha256 | test("^[0-9a-f]{64}$")))' project.json

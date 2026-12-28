@@ -192,8 +192,8 @@ verification on a clean macOS installation.
 ## Python releases
 
 The [release workflow](.github/workflows/publish.yml) builds the source
-archive and tests native wheels on Linux x86-64, Linux ARM64 and Apple
-silicon. Keep the wheel hashes in `distribution/build.txt` and
+archive and tests native wheels on Linux x86-64, Linux ARM64, Apple
+silicon and Windows x64. Keep the wheel hashes in `distribution/build.txt` and
 `distribution/runtime.txt` up to date when changing those dependencies.
 
 Before publishing, check that the PyPI trusted publisher for `libresbx` matches
