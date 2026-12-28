@@ -1,0 +1,63 @@
+name: Install published Windows package
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  push:
+    paths: ['.github/workflows/windows-install.yml']
+
+permissions: {}
+
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Install from the README as a regular user on clean Windows Server Core
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # The hosted runner already has Git and Python. Start with a stock
+          # Windows filesystem and registry, without a checkout or host mounts.
+          $script = @'
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Elevated user' }
+          Set-Location $env:USERPROFILE
+          if (Get-Command git,python,py,uv,msb,sbx,libresbx -ErrorAction SilentlyContinue) {
+              throw 'Unexpected preinstalled tools'
+          }
+          $tag = $env:RELEASE_TAG
+          if (!$tag) { $tag = (irm https://api.github.com/repos/lirazsiri/libresbx/releases/latest).tag_name }
+          Write-Host "Testing $tag as $env:USERNAME"
+          irm https://liraz.org/libresbx.ps1 | iex
+
+          $version = sbx --version
+          Write-Host $version
+          if ($LASTEXITCODE -or $version -ne "libresbx $($tag.TrimStart('v'))") { throw 'Wrong release' }
+          $bin = uv tool dir --bin
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $bin) {
+              throw 'Missing user PATH entry'
+          }
+          $tool = "$(uv tool dir)\libresbx"
+          & "$tool\Scripts\python.exe" --version
+          if ($LASTEXITCODE) { throw 'Missing Python runtime' }
+          & "$tool\Lib\site-packages\microsandbox\_bundled\bin\msb.exe" --version
+          if ($LASTEXITCODE) { throw 'Missing Microsandbox' }
+          $git = "$env:LOCALAPPDATA\LibreSBX\MinGit\cmd\git.exe"
+          & $git init -q project
+          if ($LASTEXITCODE) { throw 'MinGit failed' }
+          if (Get-Command git -ErrorAction SilentlyContinue) { throw 'Unexpected Git on PATH' }
+          # Exercise Git discovery without requiring nested virtualization.
+          Set-Location project
+          libresbx --dry-run codex --version
+          if ($LASTEXITCODE) { throw 'Launch preview failed' }
+          '@
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+          docker run --rm --isolation=process --user ContainerUser --env RELEASE_TAG `
+            mcr.microsoft.com/windows/servercore:ltsc2025@sha256:ff9b3cd907a8ad1f2634cb194f9687eee3f78698a08c39abb66e9752876f3a95 `
+            powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded
+          if ($LASTEXITCODE) { throw 'Windows installation failed' }
