@@ -202,8 +202,9 @@ Claude credentials:
   secret mapping. API-key mode uses ANTHROPIC_API_KEY instead.
 
 OpenCode credentials and models:
-  Uses your host OpenCode model settings; override with -m MODEL.
-  Host Ollama models are discovered automatically without extra setup.
+  Uses your configured model or discovers installed host Ollama models.
+  Otherwise OpenCode picks a free model without an API key.
+  Override for a prompt with sbx opencode run -m MODEL "prompt".
   OpenRouter uses your host OpenCode 2 login or OPENROUTER_API_KEY.
   The guest receives a placeholder; the real key is substituted only in
   the Authorization header of HTTPS requests to openrouter.ai.

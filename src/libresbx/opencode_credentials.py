@@ -1,4 +1,4 @@
-"""Host OpenCode settings reduced to local endpoints and a protected OpenRouter key."""
+"""Resolve native, local, and credential-isolated OpenCode models."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class OpenCodeDependencies:
 class OpenCodeSettings:
     config_json: str
     host_tcp_ports: tuple[int, ...]
-    model: str
+    model: str | None
     openrouter_key: str | None = field(default=None, repr=False)
 
 
@@ -167,15 +167,14 @@ def resolve_opencode_settings(
                 "settings": {"baseURL": endpoint},
                 "models": dict.fromkeys(names, {}),
             }}
-            if model is None:
-                if not names:
-                    raise ValueError("Host Ollama has no models; install one with 'ollama pull MODEL'")
+            if model is None and names:
                 model = "ollama/" + names[0]
-    model = model or "openrouter/openrouter/auto"
-    if not isinstance(model, str) or "/" not in model or any(c in model for c in "\r\n\0"):
-        raise ValueError("OpenCode model must use provider/model syntax")
-    provider_id, model_id = model.split("/", 1)
-    config: dict = {"$schema": "https://opencode.ai/config.json", "model": model, "providers": {}, "update": "disable"}
+    config: dict = {"$schema": "https://opencode.ai/config.json", "providers": {}, "update": "disable"}
+    provider_id, _, model_id = (model or "").partition("/")
+    if model is not None:
+        if not provider_id or not model_id or any(c in model for c in "\r\n\0"):
+            raise ValueError("OpenCode model must use provider/model syntax")
+        config["model"] = model
     key = None
     ports: tuple[int, ...] = ()
     if provider_id == "openrouter":
@@ -186,7 +185,7 @@ def resolve_opencode_settings(
             "settings": {"baseURL": "https://openrouter.ai/api/v1"},
             "models": {model_id: {}},
         }
-    else:
+    elif provider_id and provider_id not in {"opencode", "opencode-go"}:
         provider = providers.get(provider_id)
         if not isinstance(provider, dict):
             raise ValueError("Configure the selected local provider in host ~/.config/opencode/opencode.json")

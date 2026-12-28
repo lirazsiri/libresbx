@@ -76,13 +76,38 @@ def test_host_ollama_models_work_without_opencode_configuration(tmp_path, argume
     assert calls == [("http://127.0.0.1:11434/api/tags", {"timeout": 2})]
 
 
-def test_ollama_empty_model_list_explains_how_to_install_one(tmp_path):
+@pytest.mark.parametrize("ollama_installed", (False, True))
+def test_no_configured_or_discovered_model_uses_opencode_default(tmp_path, ollama_installed):
+    def which(name, **kwargs):
+        assert name == "ollama"
+        return "/bin/ollama" if ollama_installed else None
+
     deps = OpenCodeDependencies(
-        which=lambda *a, **k: "/bin/ollama",
+        which=which,
         urlopen=lambda *a, **k: io.BytesIO(b'{"models":[]}'),
     )
-    with pytest.raises(ValueError, match="ollama pull MODEL"):
-        resolve_opencode_settings(("opencode",), {"HOME": str(tmp_path)}, dependencies=deps)
+    result = resolve_opencode_settings(("opencode",), {"HOME": str(tmp_path)}, dependencies=deps)
+    document = json.loads(result.config_json)
+    assert "model" not in document
+    assert document["providers"] == {}
+    assert document["update"] == "disable"
+    assert result.model is None
+    assert result.openrouter_key is None
+    assert result.host_tcp_ports == ()
+
+
+@pytest.mark.parametrize("model", ("opencode/example-free", "opencode-go/example-free"))
+def test_explicit_native_model_uses_builtin_provider(tmp_path, model):
+    environment = config(tmp_path, json.dumps({
+        "model": model,
+        "providers": {model.split("/")[0]: {"settings": {"apiKey": "host-key"}}},
+    }))
+    result = resolve_opencode_settings(("opencode",), environment)
+    document = json.loads(result.config_json)
+    assert document["model"] == model
+    assert document["providers"] == {}
+    assert result.openrouter_key is None
+    assert result.host_tcp_ports == ()
 
 
 def test_explicit_openrouter_model_uses_fixed_authority_and_never_configured_proxy(tmp_path):
@@ -218,7 +243,7 @@ def test_lifecycle_reload_from_host_login_preserves_header_restriction(monkeypat
 
 
 def test_openrouter_requires_header_restriction_support_before_runtime_mutation(tmp_path):
-    environment = config(tmp_path, '{}')
+    environment = config(tmp_path, '{"model":"openrouter/openrouter/auto"}')
     environment["OPENROUTER_API_KEY"] = "fixture-key"
     template = builtin_template("opencode", home=environment["HOME"], docker=False)
     plan = MicrosandboxPlan.build(

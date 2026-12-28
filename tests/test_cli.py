@@ -640,7 +640,6 @@ class TestUsage:
             ["--dry-run", "opencode"],
             environment={
                 "HOME": str(home), "XDG_CONFIG_HOME": str(xdg),
-                "OPENROUTER_API_KEY": "fixture-provider-key",
             },
             microsandbox_dependencies=MicrosandboxDependencies(
                 host_agents=HostAgentDependencies(
@@ -653,7 +652,7 @@ class TestUsage:
         assert result == 0
         assert str(preferences) in rendered
         assert "/home/agent/.config/opencode/cli.json" in rendered
-        assert "fixture-provider-key" not in rendered
+        assert "OPENROUTER_API_KEY" not in rendered
 
     def test_codex_api_key_reaches_only_msb_create_secret_environment(
         self, tmp_path, monkeypatch, capsys
