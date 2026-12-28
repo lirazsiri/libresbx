@@ -1,0 +1,2 @@
+# Git Bash runs this release script on Windows runners as well.
+distribution/wheel.sh text eol=lf

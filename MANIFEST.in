@@ -9,6 +9,7 @@ include docs/sync-hooks.md
 include examples/sync-hooks/genie_db_sync.py
 include docs/nested-sandboxes.md
 include install.sh
+include install.ps1
 include sbx.1
 include docs/installation.md
 include docs/architecture.gif

@@ -6,49 +6,53 @@ including Python, Git and Microsandbox. It tracks published stable releases.
 On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
 [declarative NixOS module](nixos.md#install-declaratively).
 
-## Windows x64 (experimental)
+## Windows x64
 
-Use a current x64 Python (tested with 3.12), Git for Windows and a local
-NTFS checkout you can write to, such as `$HOME\projects\libresbx`.
-Install and run LibreSBX in a regular PowerShell window. The virtual
-environment includes the pinned native Microsandbox runtime.
-
-From the checkout, run the following commands.
+Open regular 64-bit PowerShell in a local NTFS checkout of LibreSBX and run
+the [PowerShell installer](../install.ps1).
 
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
-$sbx = (Resolve-Path .\.venv\Scripts\sbx.exe).Path
-& $sbx doctor
-& $sbx --dry-run . /bin/true
+.\install.ps1 -Source .
 ```
+
+This installs [uv](https://docs.astral.sh/uv/) if missing. uv provides
+Python 3.12 if needed and installs LibreSBX with its pinned native
+Microsandbox runtime. Both `sbx` and `libresbx` become available in the
+current shell and on your user PATH. Pass `-NoModifyPath` to limit the
+PATH change to this shell. Rerun the same command to update from source.
+
+Once the installer is on GitHub and a Windows wheel is published to PyPI,
+you can install the latest stable version without a checkout.
+
+```powershell
+irm https://raw.githubusercontent.com/lirazsiri/libresbx/main/install.ps1 | iex
+```
+
+Use `sbx update` to update a published install and
+`uv tool uninstall libresbx` to remove it.
 
 If `doctor` reports an inactive hypervisor, ask an administrator to enable
 **Windows Hypervisor Platform** under **Turn Windows features on or off**
-and restart Windows. This is a one-time machine setup step. Run `& $sbx doctor`
+and restart Windows. This is a one-time machine setup step. Run `sbx doctor`
 again in regular PowerShell. Preview and Git discovery work without the
 hypervisor. Local sandboxes require it.
 
 Once the check passes, change to your project directory and run
-`& $sbx codex`. The first run downloads the image. Subsequent runs reuse
+`sbx codex`. The first run downloads the image. Subsequent runs reuse
 the sandbox. Keep both LibreSBX and Microsandbox unelevated.
 
 LibreSBX searches absolute PATH entries, Git for Windows registry entries,
 the usual system and per-user installation directories, and the Git bundled
-with the Codex primary runtime. If discovery fails, add Git's `cmd`
-directory to PATH. Use an installation path without spaces if Git return
-reports an unsafe Python command path and Windows short names are unavailable.
+with the Codex primary runtime. If Git is missing, the installer adds a
+private copy of MinGit under `%LOCALAPPDATA%\LibreSBX\MinGit`. This leaves
+your system Git configuration alone.
 
 The CLI uses USERPROFILE when HOME is unset. Keep state in a private
 directory. A bind such as `C:\work\data` appears at `/mnt/c/work/data`.
-Windows copies seed objects to avoid changing the source's read-only
-attributes during cleanup. Git subprocesses use Windows job limits and
-bounded output. POSIX file-size and open-file limits are unavailable.
-
-Use attached terminals. Detach and attach, session listings, host clipboard
-paste, managed port forwarding, host sync hooks and self-update are unavailable.
-Agent templates use the Linux image or guest installer. To update this build,
-rerun the pip installation from the updated source with `--force-reinstall`.
+For a persistent terminal, run `sbx -d . /bin/bash`, then press Ctrl-P
+followed by Ctrl-Q to detach. Use `sbx sessions` and `sbx attach 1` to
+return to it. For image and file paste, let the terminal send Ctrl-V
+through to the application.
 
 ## Homebrew
 
@@ -165,6 +169,7 @@ verified release archives. Remove it with `sudo pacman -R libresbx-bin`.
 
 ## Supported hosts
 
+- **Windows x64** with Windows Hypervisor Platform.
 - **macOS 14+** on Apple silicon with hardware virtualization.
 - **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`.
   Inside a VM, enable nested virtualization.
@@ -175,7 +180,7 @@ Run `sbx doctor` to check your system, then `sbx /bin/echo hello` to check that 
 
 ## Updates
 
-- **One-command installer** — Run `sbx update` for the latest stable release.
+- **Shell and PowerShell installers** — Run `sbx update` for the latest stable release.
 - **PyPI** — Run `pip install --upgrade libresbx` in the same Python environment.
 - **uv or pipx** — Run `uv tool upgrade libresbx` or `pipx upgrade libresbx`.
 - **Standalone Microsandbox** — Run `msb update` if installed separately.
@@ -194,7 +199,8 @@ Set `LIBRESBX_NO_UPDATE_CHECK=1` to turn off update prompts.
 
 ## Install a local checkout
 
-Run `sh install.sh --source .` from the repository root to try unreleased changes.
+Run `sh install.sh --source .` on Linux or macOS, or `.\install.ps1 -Source .`
+on Windows, from the repository root to try unreleased changes.
 
 Building from a Git checkout compiles both Linux guest helpers with the
 pinned Zig compiler in the isolated Python build environment. Allow extra

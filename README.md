@@ -29,7 +29,8 @@ curl -fsSL https://liraz.org/libresbx.sh | sh
 ```
 
 Works on **macOS 14+** (Apple silicon) and **Linux** (AMD64 or ARM64).
-See [experimental Windows x64 setup](docs/installation.md#windows-x64-experimental).
+
+For [Windows x64](docs/installation.md#windows-x64), run `.\install.ps1 -Source .` in PowerShell from this checkout.
 
 ### Package Manager
 

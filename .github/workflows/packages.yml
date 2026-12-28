@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'distribution/**'
+      - 'install.ps1'
+      - 'tests/windows-install.ps1'
       - '.github/workflows/packages.yml'
       - 'pyproject.toml'
       - 'setup.py'
@@ -16,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -26,9 +28,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Build both Linux guest helpers and the native wheel from source
+      - name: Build and test the native wheel
+        shell: bash
         run: bash distribution/wheel.sh
+      - name: Test the Windows installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\tests\windows-install.ps1
       - run: bash distribution/portable.sh
+        if: runner.os != 'Windows'
       - name: Build Debian and RPM packages
         if: runner.os == 'Linux'
         run: |
@@ -36,8 +44,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends rpm cpio
           bash distribution/linux.sh
       - run: python distribution/npm/pack.py
+        if: runner.os != 'Windows'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ matrix.runner }}
-          path: artifacts/
+          path: ${{ runner.os == 'Windows' && 'dist/' || 'artifacts/' }}
           if-no-files-found: error
