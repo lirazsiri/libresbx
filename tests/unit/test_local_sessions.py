@@ -1661,6 +1661,22 @@ def test_publish_script_allows_unsynchronized_identical_first_installers(
     assert fallback.read_bytes() == source.read_bytes()
 
 
+def test_windows_copy_becomes_executable_before_publication(tmp_path):
+    directory = tmp_path / "payload"
+    directory.mkdir(mode=0o700)
+    stage = directory / ".dtach-copy.stage"
+    stage.write_bytes(b"payload")
+    stage.chmod(0o444)
+    subprocess.run(
+        ("/bin/sh", "-c", local_sessions._MAKE_DTACH_EXECUTABLE,
+         "libresbx-dtach-mode", str(directory), str(stage)),
+        check=True,
+    )
+    assert stage.read_bytes() == b"payload"
+    assert stage.stat().st_mode & 0o777 == 0o700
+    assert list(directory.iterdir()) == [stage]
+
+
 def test_publication_uses_one_same_directory_atomic_rename_only():
     assert (
         local_sessions._PUBLISH_DTACH_STAGE.count(

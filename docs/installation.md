@@ -50,8 +50,9 @@ your system Git configuration alone.
 The CLI uses USERPROFILE when HOME is unset. Keep state in a private
 directory. A bind such as `C:\work\data` appears at `/mnt/c/work/data`.
 For a persistent terminal, run `sbx -d . /bin/bash`, then press Ctrl-P
-followed by Ctrl-Q to detach. Use `sbx sessions` and `sbx attach 1` to
-return to it. For image and file paste, let the terminal send Ctrl-V
+followed by Ctrl-Q to detach. Run `sbx sessions` to find the session
+number. For example, `sbx attach :1` reconnects to session 1 in the
+current sandbox. For image and file paste, let the terminal send Ctrl-V
 through to the application.
 
 ## Homebrew

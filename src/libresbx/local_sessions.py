@@ -146,6 +146,20 @@ chmod 700 "$payload_directory" || exit 67
 test ! -e "$stage" && test ! -L "$stage" || exit 68
 """.strip()
 
+# A Windows copy can arrive root-owned without an executable bit.
+# Give the guest user an executable stage before normal publication.
+_MAKE_DTACH_EXECUTABLE = r"""
+payload_directory=$1
+stage=$2
+test -d "$payload_directory" && test ! -L "$payload_directory" || exit 66
+test -f "$stage" && test ! -L "$stage" || exit 67
+test ! -x "$stage" || exit 0
+temporary=$(mktemp "$payload_directory/.executable.XXXXXXXX") || exit 69
+trap 'rm -f "$temporary"' EXIT
+cat "$stage" > "$temporary" && chmod 700 "$temporary" || exit 70
+mv -f "$temporary" "$stage" || exit 69
+""".strip()
+
 _PUBLISH_DTACH_STAGE = r"""
 payload_directory=$1
 stage=$2
@@ -158,14 +172,6 @@ elif test -e "$fallback"; then
     test -f "$fallback" && test -x "$fallback" || exit 66
     printf '%s\n' "$fallback"
     exit 0
-fi
-# A Windows host copy arrives root-owned without an executable bit.
-# Create the executable as the guest user before the atomic rename.
-if ! test -x "$stage"; then
-    temporary=$(mktemp "$payload_directory/.executable.XXXXXXXX") || exit 69
-    trap 'rm -f "$temporary"' EXIT
-    cat "$stage" > "$temporary" && chmod 700 "$temporary" || exit 70
-    stage=$temporary
 fi
 mv -f "$stage" "$fallback" || exit 69
 test -f "$fallback" && test ! -L "$fallback" && test -x "$fallback" || exit 70
@@ -1630,6 +1636,14 @@ class LocalDtachSessionProvider:
             raise LocalSessionError(
                 "Could not copy bundled dtach into the sandbox; Microsandbox "
                 "copy rejected the staged payload."
+            )
+        if os.name == "nt":
+            self._capture(
+                sandbox,
+                ("/bin/sh", "-c", _MAKE_DTACH_EXECUTABLE, "libresbx-dtach-mode",
+                 GUEST_DTACH_DIRECTORY, stage),
+                operation="make the staged Windows copy of dtach executable",
+                output_limit=4096,
             )
 
     def _cleanup_payload_stage(self, sandbox: str, stage: str) -> None:
