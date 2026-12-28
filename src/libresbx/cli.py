@@ -60,6 +60,7 @@ from .git_return import (
     discard_session_host_context,
     discard_session_host_contexts,
     discard_generation,
+    discover_repository,
     encode_direct_sync_ref,
     guest_worktree_is_clean,
     initialize_state_layout,
@@ -1579,23 +1580,39 @@ def _isolated_workspace_hooks(
     def before_create(
         runtime_labels: Sequence[Mapping[str, object]],
     ) -> Sequence[tuple[str, str]]:
+        nonlocal policy
         if not policy.isolated:
             return ()
-        initialize_state_layout(layout)
-        recover_stale_generation(
-            layout,
-            sandbox_name=plan.sandbox_name,
-            identity=plan.identity,
-            policy=policy,
-            runtime_labels=runtime_labels,
-        )
-        state = create_generation(
-            layout,
-            sandbox_name=plan.sandbox_name,
-            identity=plan.identity,
-            policy=policy,
-            created_at=datetime.now(timezone.utc).isoformat(),
-        )
+        assert policy.repository is not None
+        try:
+            initialize_state_layout(layout)
+            recover_stale_generation(
+                layout,
+                sandbox_name=plan.sandbox_name,
+                identity=plan.identity,
+                policy=policy,
+                runtime_labels=runtime_labels,
+            )
+            # Image preparation can take time. Read refs again before creating the seed.
+            repository = discover_repository(os.path.join(
+                policy.source_root, policy.repository.launch_relative_cwd,
+            ))
+            if repository is None or repository.root != policy.source_root:
+                raise GitWorkspaceError("the source Git worktree changed before creation; retry")
+            refreshed_policy = replace(policy, repository=repository)
+            state = create_generation(
+                layout,
+                sandbox_name=plan.sandbox_name,
+                identity=plan.identity,
+                policy=refreshed_policy,
+                created_at=datetime.now(timezone.utc).isoformat(),
+            )
+        except GitWorkspaceError as error:
+            raise InfrastructureFailure(
+                f"Could not prepare the isolated Git workspace: {error}",
+                stream=OutputStream.STDERR,
+            ) from error
+        policy = refreshed_policy
         current[:] = [state]
         return state.labels
 

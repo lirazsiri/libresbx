@@ -38,6 +38,7 @@ from libresbx.git_return import (
     SessionHostContext,
     SyncLimits,
     WORKSPACE_MODE_LABEL,
+    _host_git,
     acquire_workload_lease,
     create_generation,
     discard_session_host_context,
@@ -3498,6 +3499,46 @@ def test_lifecycle_runtime_loading_never_performs_seed_io(
         microsandbox_dependencies=_microsandbox_dependencies(run),
     ) == 0
     assert binary.exists()
+
+
+def test_isolated_creation_refreshes_git_refs_after_planning(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    git = _host_git()
+    subprocess.run((git, "init", "-q", "-b", "main", str(root)), check=True)
+    subprocess.run(
+        (
+            git, "-C", str(root), "-c", "user.name=Test",
+            "-c", "user.email=test@example.invalid", "commit", "-qm", "seed",
+            "--allow-empty",
+        ),
+        check=True,
+    )
+    launch = root / "subdir"
+    launch.mkdir()
+    policy = real_plan_workspace(str(launch))
+    layout = StateLayout(str(tmp_path / "state"))
+    plan = cli.MicrosandboxPlan.build(
+        str(launch), workspace_policy=policy, state_layout=layout,
+    )
+    states = []
+    hooks = cli._isolated_workspace_hooks(plan, policy, layout, active=states)
+    subprocess.run((git, "-C", str(root), "branch", "new-branch"), check=True)
+
+    hooks.before_create(())
+
+    manifest = states[0].manifest
+    assert manifest.relative_cwd == "subdir"
+    assert {head.name for head in manifest.seed_heads} == {
+        "refs/heads/main", "refs/heads/new-branch",
+    }
+    validated = []
+    monkeypatch.setattr(
+        cli, "validate_guest_repository_copy",
+        lambda repository, *_: validated.append(repository),
+    )
+    hooks.validate_created(None)
+    assert validated[0].seed_heads == manifest.seed_heads
+    hooks.creation_failed()
 
 
 def test_managed_reuse_hook_repeatedly_avoids_seed_io(tmp_path, monkeypatch):
