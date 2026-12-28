@@ -25,6 +25,7 @@ _PINNED_IMAGE = re.compile(
     r"(?P<name>[^@\s]+)@sha256:(?P<digest>[0-9a-fA-F]{64})\Z"
 )
 _HASH_CHUNK_SIZE = 1024 * 1024
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 _ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ARTIFACT_CACHE_SCHEMA = 1
 _ARTIFACT_CACHE_NAMESPACE = "template-artifacts-v1"
@@ -677,7 +678,7 @@ def _user_template_directory(home: str, xdg_config_home: str | None) -> str:
 
 def _read_template(path: str, expected: os.stat_result) -> str:
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        descriptor = os.open(path, _READ_FLAGS)
     except OSError as error:
         raise _failure(path, f"cannot read template: {error.strerror or error}") from error
     try:
@@ -1166,6 +1167,13 @@ def _metadata_fingerprint(path: str, expected: os.stat_result) -> str:
     return hasher.hexdigest()
 
 
+def _entry_stat(entry: os.DirEntry[str]) -> os.stat_result:
+    # Windows DirEntry.stat() can report zero for the device and file ID.
+    if os.name == "nt":
+        return os.lstat(entry.path)
+    return entry.stat(follow_symlinks=False)
+
+
 def _fingerprint_node(
     hasher: object,
     path: str,
@@ -1190,7 +1198,7 @@ def _fingerprint_node(
         for entry in entries:
             entry_path = os.path.join(path, entry.name)
             try:
-                observed = entry.stat(follow_symlinks=False)
+                observed = _entry_stat(entry)
             except OSError as error:
                 raise _MetadataUnavailable from error
             _fingerprint_node(
@@ -1368,7 +1376,7 @@ def _hash_node(
     for entry in entries:
         entry_path = os.path.join(path, entry.name)
         try:
-            entry_stat = entry.stat(follow_symlinks=False)
+            entry_stat = _entry_stat(entry)
         except OSError as error:
             raise _failure(
                 location,
@@ -1410,7 +1418,7 @@ def _hash_file(
     location: str,
 ) -> None:
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        descriptor = os.open(path, _READ_FLAGS)
     except OSError as error:
         raise _failure(
             location,

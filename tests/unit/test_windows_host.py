@@ -207,3 +207,17 @@ def test_resolved_codex_entrypoint_is_never_a_sandbox_selector(repo, monkeypatch
     monkeypatch.setattr(cli, "_default_session_application", stop_before_launch)
     with pytest.raises(ReachedPlanning):
         cli.main(["codex", "--version"])
+
+
+def test_template_directory_hash_reads_exact_windows_bytes(tmp_path):
+    from libresbx.environment_templates import _hash_artifact, _metadata_fingerprint
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    source = nested / "instructions.md"
+    source.write_bytes(b"one\r\n\x1atwo")
+    path = str(tmp_path)
+    _metadata_fingerprint(path, os.lstat(path))
+    first = _hash_artifact(path, os.lstat(path), location="test")
+    source.write_bytes(b"one\r\n\x1asix")
+    assert _hash_artifact(path, os.lstat(path), location="test") != first
