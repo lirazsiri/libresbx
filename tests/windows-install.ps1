@@ -20,7 +20,7 @@ if ($LASTEXITCODE) { throw 'Could not stage the locked dependencies' }
 $env:UV_NO_INDEX = '1'
 # Run the complete installer without changing the hosted runner's boot settings.
 function Test-WindowsSetup {
-    param([int]$State, [bool]$Running, [string]$Expected, [switch]$Cancel, [switch]$FromSource)
+    param([int]$State, [bool]$Running, [string]$Expected, [switch]$Cancel, [switch]$FromSource, [switch]$Corrupt)
     $requests = [Collections.Generic.List[string]]::new()
     $built = Get-Item "$root\dist\*-win_amd64.whl"
     $version = $built.Name.Split('-')[1]
@@ -35,6 +35,7 @@ function Test-WindowsSetup {
         param([switch]$UseBasicParsing, $Uri, $OutFile)
         if ($Uri -eq "$base/download/v$version/$($built.Name)") {
             Copy-Item -LiteralPath $built.FullName -Destination $OutFile
+            if ($Corrupt) { Add-Content -LiteralPath $OutFile -Value 'changed' }
             return
         }
         Microsoft.PowerShell.Utility\Invoke-WebRequest @PSBoundParameters
@@ -84,6 +85,12 @@ function Test-WindowsSetup {
 
 $enable = 'dism.exe /Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart /Quiet'
 Test-WindowsSetup -State 2 -Running $false -Expected $enable
+try {
+    Test-WindowsSetup -State 1 -Running $true -Corrupt
+    throw 'The installer accepted a corrupt wheel'
+} catch {
+    if ($_.Exception.Message -ne 'LibreSBX Windows wheel checksum mismatch.') { throw }
+}
 Test-WindowsSetup -State 2 -Running $true -Expected $enable -Cancel
 Test-WindowsSetup -State 1 -Running $false -Expected 'bcdedit.exe /set hypervisorlaunchtype auto'
 foreach ($name in 'uv.exe', 'sbx.exe', 'libresbx.exe') {
