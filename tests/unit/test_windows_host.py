@@ -314,8 +314,8 @@ def test_standalone_windows_update_uses_the_selected_wheel(monkeypatch, tmp_path
     monkeypatch.setattr(subprocess, "run", run)
     release = updates.Release("v1.2.3", Version("1.2.3"))
     updates.install_release(release, os.environ)
-    assert calls[0][:3] == ["uv.exe", "tool", "install"]
-    assert "--no-build" in calls[0] and not Path(calls[0][-1]).exists()
+    assert calls[0][:-1] == ["uv.exe", "pip", "install", "--python", sys.executable, "--no-build"]
+    assert not Path(calls[0][-1]).exists()
     assert (tmp_path / ".libresbx-standalone").is_file()
     files[f"{base}/{name}"] = b"changed"
     with pytest.raises(updates.UpdateError, match="checksum"):

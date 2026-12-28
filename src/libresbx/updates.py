@@ -133,9 +133,11 @@ def install_release(release: Release, environment: Mapping[str, str]) -> None:
                 digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
                 if f"{digest}  {name}".encode() not in checksums:
                     raise UpdateError("Windows wheel checksum mismatch.")
+                # Windows locks the running launcher and interpreter. Update only
+                # the package in the standalone environment checked by _managed_install.
                 subprocess.run(
-                    [_uv(environment), "tool", "install", "--python", "3.12", "--no-build",
-                     "--upgrade", str(wheel)],
+                    [_uv(environment), "pip", "install", "--python", sys.executable,
+                     "--no-build", str(wheel)],
                     env=dict(environment), check=True,
                 )
             (Path(sys.prefix) / ".libresbx-standalone").touch()
