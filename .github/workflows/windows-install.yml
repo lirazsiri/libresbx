@@ -5,6 +5,7 @@ on:
   release:
     types: [published]
   push:
+    branches: [main]
     paths: ['.github/workflows/windows-install.yml']
 
 permissions: {}
@@ -19,6 +20,15 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
+          # A fresh runner can start the job before Docker opens its named pipe.
+          Start-Service docker
+          for ($attempt = 0; $attempt -lt 12; $attempt++) {
+              docker info --format '{{.OSType}}' 2>$null
+              if ($LASTEXITCODE -eq 0) { break }
+              Start-Sleep -Seconds 5
+          }
+          if ($LASTEXITCODE) { throw 'Docker did not become ready on the Windows runner' }
+
           # The hosted runner already has Git and Python. Start with a stock
           # Windows filesystem and registry, without a checkout or host mounts.
           $script = @'
