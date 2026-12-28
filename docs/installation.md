@@ -9,9 +9,11 @@ On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
 ## Windows x64 (experimental)
 
 Use a current x64 Python (tested with 3.12), Git for Windows and a local
-NTFS checkout. Run these commands in PowerShell from the source directory
-that contains this port. The Windows wheel installs the pinned native
-Microsandbox runtime.
+NTFS checkout you can write to, such as `$HOME\projects\libresbx`.
+Install and run LibreSBX in a regular PowerShell window. The virtual
+environment includes the pinned native Microsandbox runtime.
+
+From the checkout, run the following commands.
 
 ```powershell
 py -3 -m venv .venv
@@ -21,11 +23,15 @@ $sbx = (Resolve-Path .\.venv\Scripts\sbx.exe).Path
 & $sbx --dry-run . /bin/true
 ```
 
-If `doctor` reports an inactive hypervisor, enable **Windows Hypervisor
-Platform** under **Turn Windows features on or off** in an administrator
-session. Restart Windows and rerun the check. The preview and Git discovery
-work without a running hypervisor. Once the check passes, try a disposable
-Git repository with `& $sbx --no-docker . /bin/true` from that repository.
+If `doctor` reports an inactive hypervisor, ask an administrator to enable
+**Windows Hypervisor Platform** under **Turn Windows features on or off**
+and restart Windows. This is a one-time machine setup step. Run `& $sbx doctor`
+again in regular PowerShell. Preview and Git discovery work without the
+hypervisor. Local sandboxes require it.
+
+Once the check passes, change to your project directory and run
+`& $sbx codex`. The first run downloads the image. Subsequent runs reuse
+the sandbox. Keep both LibreSBX and Microsandbox unelevated.
 
 LibreSBX searches absolute PATH entries, Git for Windows registry entries,
 the usual system and per-user installation directories, and the Git bundled

@@ -143,12 +143,16 @@ def pipe_ready(fd, timeout):
         time.sleep(min(0.005, left))
 
 
-def _job(limits):
+def _job(limits, *, allow_breakaway=False):
     job = win32job.CreateJobObject(None, "")
     kind = win32job.JobObjectExtendedLimitInformation
     info = win32job.QueryInformationJobObject(job, kind)
     basic = info["BasicLimitInformation"]
     basic["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if allow_breakaway:
+        # msb create starts its persistent VM with CREATE_BREAKAWAY_FROM_JOB.
+        # A job without this permission makes CreateProcess fail with error 5.
+        basic["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_BREAKAWAY_OK
     if limits:
         basic["LimitFlags"] |= (win32job.JOB_OBJECT_LIMIT_PROCESS_TIME
                                 | win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY)
@@ -163,7 +167,7 @@ def capture(argv, *, env, timeout, stdout_limit, stderr_limit, stdin=subprocess.
     """Read at most limit + 1 per stream so callers can detect overflow."""
     deadline = None if timeout is None else time.monotonic() + timeout
     try:
-        job = _job(limits)
+        job = _job(limits, allow_breakaway=keep_descendants)
         with subprocess.Popen(
             argv, env=env, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0, creationflags=win32con.CREATE_SUSPENDED,

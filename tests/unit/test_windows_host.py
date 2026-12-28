@@ -166,3 +166,24 @@ def test_console_input_with_redirected_output(repo, monkeypatch, capsys, interac
     monkeypatch.setattr(sys.stdout, "isatty", lambda: interactive)
     assert cli.main(["--dry-run", str(repo), "git", "log"]) == 0
     assert f"exec --quiet {expected} " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("operation, expected", [("create", 0), ("exec", 5)])
+def test_only_creation_allows_a_persistent_vm(operation, expected, tmp_path, monkeypatch):
+    from libresbx.microsandbox_backend import _run_init_create_bounded
+
+    # Use the base interpreter directly. The venv launcher adds another job.
+    script = """
+import subprocess, sys
+try:
+    child = subprocess.run([sys.executable, '-V'], creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)
+except PermissionError as exc:
+    sys.exit(exc.winerror)
+sys.exit(child.returncode)
+"""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / operation).write_text(script, encoding="utf8")
+    result = _run_init_create_bounded(
+        (sys._base_executable, operation), env=os.environ, timeout=10, output_limit=4096
+    )
+    assert result.returncode == expected, result.stderr

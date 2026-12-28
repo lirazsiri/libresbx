@@ -9549,8 +9549,10 @@ def _run_init_create_bounded(
     if os.name == "nt":
         from .windows_host import capture
 
-        return capture(argv, env=env, timeout=timeout, stdout_limit=output_limit,
-                       stderr_limit=output_limit, keep_descendants=True)
+        return capture(
+            argv, env=env, timeout=timeout, stdout_limit=output_limit,
+            stderr_limit=output_limit, keep_descendants=len(argv) > 1 and argv[1] == "create",
+        )
     process = subprocess.Popen(
         argv,
         env=env,
