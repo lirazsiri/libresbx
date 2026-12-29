@@ -2200,11 +2200,13 @@ def test_readme_is_a_bounded_reader_journey_before_reference_inventory():
     intro, alternatives = install.split("### Package Manager")
     shell, windows = intro.split("**[Windows](docs/installation.md#windows-x64)** (PowerShell)")
     assert "macOS" in shell and "Linux" in shell
-    assert "```bash\ncurl -fsSL https://liraz.org/libresbx.sh | sh\n```" in shell
-    command = "irm https://liraz.org/libresbx.ps1 | iex"
-    assert f"```powershell\n{command}\n```" in windows
+    guide = (Path(__file__).parents[1] / "docs/installation.md").read_text()
+    shell_command = "curl -fsSL https://liraz.org/libresbx.sh | sh"
+    windows_command = "irm https://liraz.org/libresbx.ps1 | iex"
+    assert f"```bash\n{shell_command}\n```" in shell
+    assert f"```powershell\n{windows_command}\n```" in windows
     assert "-Source" not in intro
-    assert command in (Path(__file__).parents[1] / "docs/installation.md").read_text()
+    assert guide.index(shell_command) < guide.index(windows_command)
     methods, apt = alternatives.split("### APT (Debian/Ubuntu)")
     for command in (
         "npm install", "pip install", "brew install", "uv tool install", "nix profile add"

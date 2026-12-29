@@ -1,10 +1,28 @@
 # Installation
 
-The [shell installer](../README.md#install) installs missing host tools,
-including Python, Git and Microsandbox. It tracks published stable releases.
+Choose the installer for [macOS or Linux](#macos-and-linux) or
+[Windows](#windows-x64), or use a [package manager](#package-managers).
+On NixOS, use [Nix](#nixos).
 
-On NixOS, use `nix profile add github:lirazsiri/libresbx` or the
-[declarative NixOS module](nixos.md#install-declaratively).
+## macOS and Linux
+
+- **macOS 14+** requires Apple silicon and hardware virtualization.
+  Open a native terminal with Rosetta disabled.
+- **Linux** requires AMD64 or ARM64, glibc 2.28+ and read/write access to
+  `/dev/kvm`. Inside a VM, enable nested virtualization on the host.
+
+Run the [shell installer](../install.sh) from your usual account.
+
+```sh
+curl -fsSL https://liraz.org/libresbx.sh | sh
+```
+
+The installer sets up the latest stable release of LibreSBX and installs
+Python, Git and Microsandbox as needed. It may ask for your password to
+install system packages.
+
+Open a new terminal and run [`sbx doctor`](#verify-the-installation).
+To use the current terminal, [update your PATH](#troubleshooting) first.
 
 ## Windows x64
 
@@ -15,59 +33,33 @@ Open a regular 64-bit PowerShell window and run the
 irm https://liraz.org/libresbx.ps1 | iex
 ```
 
-This installs [uv](https://docs.astral.sh/uv/) if missing. uv provides
-Python 3.12 if needed. The installer checks the Windows wheel against the
-latest GitHub release's SHA-256 checksums before installing it with its pinned
-Microsandbox runtime. Both `sbx` and `libresbx` become available in the
-current shell and on your user PATH. To build from source or limit the
-PATH change to the current shell, see [Install a local checkout](#install-a-local-checkout).
+The installer checks the download against the checksum published with the
+latest GitHub release. It sets up LibreSBX, Python, Git and Microsandbox
+for your account.
 
-Use `sbx update` to update a published install and
-`uv tool uninstall libresbx` to remove it.
+**Windows Hypervisor Platform is required to run sandboxes.**
 
-If Windows Hypervisor Platform is off, the installer requests administrator
-approval for Microsoft's DISM utility to enable it. If the feature is installed
-but the hypervisor does not start, it can request approval for Microsoft's
-Boot Configuration Data Editor to start it at boot. Restart when prompted,
-then run `sbx doctor` in regular PowerShell.
+- If it’s off, the installer asks for administrator approval to enable it.
+- If it’s already on but the hypervisor isn’t running, the installer may
+  ask for approval to start it at boot.
+- If prompted, restart Windows, then run `sbx doctor` in regular PowerShell.
 
-Once the check passes, change to your project directory and run
-`sbx codex`. The first run downloads the image. Subsequent runs reuse
-the sandbox. Keep both LibreSBX and Microsandbox unelevated.
+Once the checks pass, [try your first sandbox](#verify-the-installation).
+To remove LibreSBX, run `uv tool uninstall libresbx`.
 
-LibreSBX searches absolute PATH entries, Git for Windows registry entries,
-the usual system and per-user installation directories, and the Git bundled
-with the Codex primary runtime. If Git is missing, the installer adds a
-private copy of MinGit under `%LOCALAPPDATA%\LibreSBX\MinGit`. This leaves
-your system Git configuration alone.
+## Package managers
 
-The CLI uses USERPROFILE when HOME is unset. Keep state in a private
-directory. A bind such as `C:\work\data` appears at `/mnt/c/work/data`.
-For a persistent terminal, run `sbx -d . /bin/bash`, then press Ctrl-P
-followed by Ctrl-Q to detach. Run `sbx sessions` to find the session
-number. For example, `sbx attach :1` reconnects to session 1 in the
-current sandbox. For image and file paste, let the terminal send Ctrl-V
-through to the application.
+Choose [npm](#npm-and-other-nodejs-clients), [pip](#pip), [Homebrew](#homebrew),
+[uv or pipx](#uv-and-pipx), [Nix](#nixos) or [APT](#debian-and-ubuntu).
+After installation, [check your setup](#verify-the-installation).
 
-## Homebrew
+### npm and other Node.js clients
 
-```sh
-brew install lirazsiri/tap/libresbx
-```
-
-This installs the [project’s own formula](https://github.com/lirazsiri/homebrew-tap)
-with its private Python and Microsandbox runtime. The fully qualified command
-[trusts only that formula](https://docs.brew.sh/Tap-Trust).
-Upgrade with `brew upgrade lirazsiri/tap/libresbx` and remove with
-`brew uninstall lirazsiri/tap/libresbx`.
-
-## npm and other Node.js clients
-
-Use Node.js 22.15+ on the 22.x line or Node.js 24+. Leave optional
-dependencies enabled. [libresbx](https://www.npmjs.com/package/libresbx)
-includes both commands and selects the matching runtime from
-`@lirazsiri` without an install script. The npm package named `sbx`
-belongs to another project.
+On macOS or Linux, use Node.js 22.15+ on the 22.x line or Node.js 24+.
+Leave optional dependencies enabled to install Python and Microsandbox.
+For Git projects, install Git too. The npm package is
+[`libresbx`](https://www.npmjs.com/package/libresbx). The name `sbx` belongs
+to another project.
 
 | Client | Install | Try once |
 | --- | --- | --- |
@@ -77,9 +69,7 @@ belongs to another project.
 | Yarn | | `yarn dlx libresbx doctor` |
 | mise | `mise use -g npm:libresbx` | |
 
-Upgrade with `npm install -g libresbx@latest` or the equivalent in your client.
-
-## Install from PyPI
+### pip
 
 In a Python 3.10+ virtual environment, run
 
@@ -87,20 +77,44 @@ In a Python 3.10+ virtual environment, run
 pip install libresbx
 ```
 
-For an isolated command, use `uv tool install libresbx` or `pipx install libresbx`.
-Try `uvx libresbx doctor` without a persistent install.
+The [PyPI package](https://pypi.org/project/libresbx/) includes Microsandbox.
+Install Git separately to work with Git projects.
 
-Starting with 1.1, CPython installations include the
-[Microsandbox runtime and firmware](https://pypi.org/project/microsandbox/).
-Install Git for Git projects. LibreSBX 1.0 requires a separate Microsandbox
-installation (0.6.8 or newer).
+### Homebrew
 
-## Debian and Ubuntu
+```sh
+brew install lirazsiri/tap/libresbx
+```
 
-The [LibreSBX APT repository](https://lirazsiri.github.io/libresbx/) serves
-the same package per architecture (AMD64 or ARM64) on Debian 12 and 13
-and Ubuntu 22.04, 24.04 and 26.04. It includes Python and Microsandbox.
-Running a sandbox requires read/write access to `/dev/kvm`.
+The [LibreSBX formula](https://github.com/lirazsiri/homebrew-tap) includes
+Python and Microsandbox. Remove it with `brew uninstall lirazsiri/tap/libresbx`.
+
+### uv and pipx
+
+To use `sbx` across projects without activating a virtual environment, run
+
+```sh
+uv tool install libresbx
+```
+
+With pipx, run `pipx install libresbx`. To try LibreSBX without installing
+it permanently, run `uvx libresbx doctor`.
+
+### NixOS
+
+With flakes enabled, install LibreSBX for your account.
+
+```sh
+nix profile add github:lirazsiri/libresbx
+```
+
+See [LibreSBX on NixOS](nixos.md) for other profiles and declarative setup.
+
+### Debian and Ubuntu
+
+Use the [LibreSBX APT repository](https://lirazsiri.github.io/libresbx/)
+to get updates through APT. It supports AMD64 and ARM64 on Debian 12 and 13
+and Ubuntu 22.04, 24.04 and 26.04. The package includes Python and Microsandbox.
 
 Run this once to download and verify the repository configuration, add it
 to APT and install LibreSBX.
@@ -116,9 +130,7 @@ sudo apt install libresbx
 The embedded signing key applies only to this repository. Its fingerprint is
 `0C0D 26B4 2BC3 13A9 860F 0922 3550 862E B55D 27B6`.
 
-Run `sbx doctor` to check your host. Future releases arrive through
-`sudo apt update` and `sudo apt upgrade`. For a standalone DEB, see
-[Prebuilt downloads](#prebuilt-downloads).
+For a standalone DEB, see [Prebuilt downloads](#prebuilt-downloads).
 
 To remove the package and repository, run
 
@@ -127,6 +139,23 @@ sudo apt remove libresbx
 sudo rm /etc/apt/sources.list.d/libresbx.sources
 sudo apt update
 ```
+
+## Verify the installation
+
+Check that your system can run sandboxes.
+
+```sh
+sbx doctor
+```
+
+Once the checks pass, run a command in a sandbox from your project directory.
+
+```sh
+sbx /bin/echo hello
+```
+
+The first run downloads the image and may take a few minutes. When you see
+`hello`, you’re ready to [run a coding agent](../README.md#quick-start).
 
 ## Prebuilt downloads
 
@@ -138,7 +167,7 @@ for Git workflows. To upgrade, replace the entire directory.
 
 | Platform | Portable archive suffix | System package |
 | --- | --- | --- |
-| Apple silicon, macOS 14+ | `aarch64-apple-darwin.tar.gz` | — |
+| Apple silicon, macOS 14+ | `aarch64-apple-darwin.tar.gz` | |
 | Linux x86-64 | `x86_64-unknown-linux-gnu.tar.gz` | amd64 DEB or x86_64 RPM |
 | Linux ARM64 | `aarch64-unknown-linux-gnu.tar.gz` | arm64 DEB or aarch64 RPM |
 
@@ -162,23 +191,22 @@ Review the [PKGBUILD](../contrib/arch/PKGBUILD), then run `makepkg -si` in
 `contrib/arch` as a regular user. It installs `libresbx-bin` from the same
 verified release archives. Remove it with `sudo pacman -R libresbx-bin`.
 
-## Supported hosts
-
-- **Windows x64** with Windows Hypervisor Platform.
-- **macOS 14+** on Apple silicon with hardware virtualization.
-- **Linux** on AMD64 or ARM64 with glibc 2.28+ and read/write access to `/dev/kvm`.
-  Inside a VM, enable nested virtualization.
-
-## Try it
-
-Run `sbx doctor` to check your system, then `sbx /bin/echo hello` to check that you can start a sandbox.
-
 ## Updates
 
-- **Shell and PowerShell installers** — Run `sbx update` for the latest stable release.
-- **PyPI** — Run `pip install --upgrade libresbx` in the same Python environment.
-- **uv or pipx** — Run `uv tool upgrade libresbx` or `pipx upgrade libresbx`.
-- **Standalone Microsandbox** — Run `msb update` if installed separately.
+Use the same tool you used to install LibreSBX.
+
+| Installed with | Update command |
+| --- | --- |
+| Shell or PowerShell installer | `sbx update` |
+| npm | `npm install -g libresbx@latest` |
+| pip | `pip install --upgrade libresbx` in the same Python environment |
+| Homebrew | `brew upgrade lirazsiri/tap/libresbx` |
+| uv | `uv tool upgrade libresbx` |
+| pipx | `pipx upgrade libresbx` |
+| Nix profile | `nix profile upgrade libresbx` |
+| APT repository | `sudo apt update` then `sudo apt upgrade` |
+
+If you installed Microsandbox separately, update it with `msb update`.
 
 Set `LIBRESBX_NO_UPDATE_CHECK=1` to turn off update prompts.
 
@@ -198,8 +226,6 @@ Run `sh install.sh --source .` on Linux or macOS, or `.\install.ps1 -Source .`
 on Windows, from the repository root to try unreleased changes.
 On Windows, add `-NoModifyPath` to change PATH only in the current shell.
 
-Building from a Git checkout compiles both Linux guest helpers with the
-pinned Zig compiler in the isolated Python build environment. Allow extra
-time and disk space for the first build. PyPI wheels and portable packages
-already contain both helpers. They work offline without Zig at runtime.
-See the [source and build instructions](../src/libresbx/vendor/dtach/README.md).
+Allow extra time and disk space for the first build. See the
+[source and build instructions](../src/libresbx/vendor/dtach/README.md)
+for build requirements.
